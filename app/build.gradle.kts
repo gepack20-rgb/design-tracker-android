@@ -4,6 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val supabaseUrl = (System.getenv("SUPABASE_URL") ?: "")
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\n", "")
+
+val supabaseKey = (System.getenv("SUPABASE_ANON_KEY") ?: "")
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\n", "")
+
 android {
     namespace = "com.riztan.designtracker"
     compileSdk = 35
@@ -18,13 +28,13 @@ android {
         buildConfigField(
             "String",
             "SUPABASE_URL",
-            "\"${System.getenv("SUPABASE_URL") ?: ""}\""
+            "\"$supabaseUrl\""
         )
 
         buildConfigField(
             "String",
             "SUPABASE_ANON_KEY",
-            "\"${System.getenv("SUPABASE_ANON_KEY") ?: ""}\""
+            "\"$supabaseKey\""
         )
     }
 
