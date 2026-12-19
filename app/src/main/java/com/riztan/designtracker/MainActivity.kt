@@ -4,35 +4,40 @@ import android.Manifest
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.MediaStore
 import android.net.Uri
 import android.widget.*
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.ViewGroup
-import android.graphics.ImageDecoder
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.view.Gravity
-import android.widget.ImageView
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
-
-    private lateinit var searchBox: EditText
-    private lateinit var resultText: TextView
-    private lateinit var imageList: LinearLayout
-
-    private val images = mutableListOf<ImageItem>()
 
     data class ImageItem(
         val name: String,
         val uri: Uri
     )
 
-    private val permissionCode = 100
+    private lateinit var searchBox: EditText
+    private lateinit var resultText: TextView
+    private lateinit var imageList: LinearLayout
+    private lateinit var refreshButton: Button
+    private lateinit var loadMoreButton: Button
+
+    private var images: List<ImageItem> = emptyList()
+    private var filteredImages: List<ImageItem> = emptyList()
+    private var displayedCount = 0
+
+    private val pageSize = 50
+    private val handler = Handler(Looper.getMainLooper())
+    private val searchVersion = AtomicInteger(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,6 +46,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildInterface() {
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 25, 20, 20)
@@ -49,32 +55,47 @@ class MainActivity : Activity() {
 
         val title = TextView(this).apply {
             text = "DESIGN TRACKER"
-            textSize = 24f
+            textSize = 25f
             setTextColor(Color.rgb(25, 40, 65))
             gravity = Gravity.CENTER
         }
 
         val subtitle = TextView(this).apply {
-            text = "Pencarian gambar berdasarkan nama file"
+            text = "Pencarian seluruh gambar di galeri"
             textSize = 13f
             gravity = Gravity.CENTER
         }
 
         searchBox = EditText(this).apply {
-            hint = "Cari nama gambar..."
+            hint = "Masukkan nama file gambar..."
             textSize = 16f
             setSingleLine(true)
             setPadding(15, 12, 15, 12)
         }
 
+        refreshButton = Button(this).apply {
+            text = "Segarkan Galeri"
+            setOnClickListener {
+                loadImages()
+            }
+        }
+
         resultText = TextView(this).apply {
             text = "Menunggu akses galeri..."
             textSize = 14f
-            setPadding(0, 15, 0, 15)
+            setPadding(0, 12, 0, 12)
         }
 
         imageList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+        }
+
+        loadMoreButton = Button(this).apply {
+            text = "Muat 50 Hasil Berikutnya"
+            visibility = android.view.View.GONE
+            setOnClickListener {
+                displayNextPage()
+            }
         }
 
         val scroll = ScrollView(this).apply {
@@ -84,27 +105,38 @@ class MainActivity : Activity() {
         root.addView(title)
         root.addView(subtitle)
         root.addView(searchBox)
+        root.addView(refreshButton)
         root.addView(resultText)
+
         root.addView(
             scroll,
             LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
         )
 
+        root.addView(loadMoreButton)
+
         setContentView(root)
 
         searchBox.addTextChangedListener(object : TextWatcher {
+
             override fun beforeTextChanged(
-                s: CharSequence?, start: Int, count: Int, after: Int
+                s: CharSequence?,
+                start: Int,
+                count: Int,
+                after: Int
             ) {}
 
             override fun onTextChanged(
-                s: CharSequence?, start: Int, before: Int, count: Int
+                s: CharSequence?,
+                start: Int,
+                before: Int,
+                count: Int
             ) {
-                showResults(s.toString())
+                searchImages(s.toString())
             }
 
             override fun afterTextChanged(s: Editable?) {}
@@ -112,16 +144,30 @@ class MainActivity : Activity() {
     }
 
     private fun requestGalleryPermission() {
-        val permission = if (Build.VERSION.SDK_INT >= 33) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+
+        val permissions = when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            )
+
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES
+            )
+
+            else -> arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            )
         }
 
-        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+        val granted = permissions.any {
+            checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
+
+        if (granted) {
             loadImages()
         } else {
-            requestPermissions(arrayOf(permission), permissionCode)
+            requestPermissions(permissions, 100)
         }
     }
 
@@ -130,109 +176,198 @@ class MainActivity : Activity() {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        super.onRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults
+        )
 
-        if (requestCode == permissionCode &&
-            grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED
-        ) {
-            loadImages()
-        } else {
-            resultText.text = "Izin akses galeri belum diberikan."
+        if (requestCode == 100) {
+            if (grantResults.any {
+                    it == PackageManager.PERMISSION_GRANTED
+                }) {
+                loadImages()
+            } else {
+                resultText.text = "Izin akses galeri belum diberikan."
+            }
         }
     }
 
     private fun loadImages() {
+
+        resultText.text = "Sedang membaca daftar gambar..."
+        refreshButton.isEnabled = false
+
         Thread {
-            val newImages = mutableListOf<ImageItem>()
 
-            val projection = arrayOf(
-                MediaStore.Images.Media.DISPLAY_NAME,
-                MediaStore.Images.Media._ID
-            )
+            try {
 
-            val sortOrder =
-                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                val newImages = mutableListOf<ImageItem>()
 
-            contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                sortOrder
-            )?.use { cursor ->
-
-                val nameColumn = cursor.getColumnIndexOrThrow(
-                    MediaStore.Images.Media.DISPLAY_NAME
-                )
-
-                val idColumn = cursor.getColumnIndexOrThrow(
+                val projection = arrayOf(
+                    MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media._ID
                 )
 
-                while (cursor.moveToNext()) {
-                    val name = cursor.getString(nameColumn) ?: continue
-                    val id = cursor.getLong(idColumn)
+                val sortOrder =
+                    "${MediaStore.Images.Media.DATE_ADDED} DESC"
 
-                    val uri = Uri.withAppendedPath(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        id.toString()
+                contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    sortOrder
+                )?.use { cursor ->
+
+                    val nameColumn = cursor.getColumnIndexOrThrow(
+                        MediaStore.Images.Media.DISPLAY_NAME
                     )
 
-                    newImages.add(ImageItem(name, uri))
+                    val idColumn = cursor.getColumnIndexOrThrow(
+                        MediaStore.Images.Media._ID
+                    )
+
+                    while (cursor.moveToNext()) {
+
+                        val name = cursor.getString(nameColumn)
+                            ?: continue
+
+                        val id = cursor.getLong(idColumn)
+
+                        val uri = Uri.withAppendedPath(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            id.toString()
+                        )
+
+                        newImages.add(
+                            ImageItem(name, uri)
+                        )
+                    }
+                }
+
+                handler.post {
+
+                    images = newImages
+
+                    refreshButton.isEnabled = true
+
+                    searchImages(searchBox.text.toString())
+
+                }
+
+            } catch (e: Exception) {
+
+                handler.post {
+                    refreshButton.isEnabled = true
+                    resultText.text =
+                        "Gagal membaca galeri: ${e.message}"
                 }
             }
 
-            runOnUiThread {
-                images.clear()
-                images.addAll(newImages)
-                showResults(searchBox.text.toString())
-            }
         }.start()
     }
 
-    private fun showResults(keyword: String) {
-        imageList.removeAllViews()
+    private fun searchImages(keyword: String) {
 
+        val version = searchVersion.incrementAndGet()
         val query = keyword.trim().lowercase(Locale.getDefault())
+        val snapshot = images
 
-        val filtered = if (query.isEmpty()) {
-            images
-        } else {
-            images.filter {
+        resultText.text = "Mencari gambar..."
+
+        Thread {
+
+            val results = snapshot.filter {
                 it.name.lowercase(Locale.getDefault()).contains(query)
             }
-        }
 
-        resultText.text =
-            "Total gambar: ${images.size} | Hasil ditemukan: ${filtered.size}"
+            handler.post {
 
-        filtered.forEach { item ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(5, 10, 5, 10)
+                if (version != searchVersion.get()) return@post
+
+                filteredImages = results
+                displayedCount = 0
+
+                imageList.removeAllViews()
+
+                displayNextPage()
             }
 
-            val imageView = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(90, 90)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                try {
-                    setImageURI(item.uri)
-                } catch (_: Exception) {}
-            }
+        }.start()
+    }
 
-            val nameView = TextView(this).apply {
-                text = item.name
+    private fun displayNextPage() {
+
+        val end = minOf(
+            displayedCount + pageSize,
+            filteredImages.size
+        )
+
+        for (i in displayedCount until end) {
+
+            val item = filteredImages[i]
+
+            val row = TextView(this).apply {
+                text = "🖼  ${item.name}"
                 textSize = 14f
-                setTextColor(Color.BLACK)
-                setPadding(15, 0, 0, 0)
-            }
+                setTextColor(Color.rgb(25, 40, 65))
+                setPadding(12, 18, 12, 18)
+                setBackgroundColor(Color.WHITE)
 
-            row.addView(imageView)
-            row.addView(nameView)
+                setOnClickListener {
+                    openImage(item.uri)
+                }
+            }
 
             imageList.addView(row)
+
+            val separator = android.view.View(this).apply {
+                setBackgroundColor(Color.LTGRAY)
+            }
+
+            imageList.addView(
+                separator,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    1
+                )
+            )
+        }
+
+        displayedCount = end
+
+        resultText.text =
+            "Total gambar: ${images.size}\n" +
+            "Hasil ditemukan: ${filteredImages.size}\n" +
+            "Ditampilkan: $displayedCount"
+
+        loadMoreButton.visibility =
+            if (displayedCount < filteredImages.size) {
+                android.view.View.VISIBLE
+            } else {
+                android.view.View.GONE
+            }
+    }
+
+    private fun openImage(uri: Uri) {
+
+        try {
+
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "image/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            startActivity(intent)
+
+        } catch (e: Exception) {
+
+            Toast.makeText(
+                this,
+                "Gambar tidak dapat dibuka",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 }
