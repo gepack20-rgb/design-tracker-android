@@ -25,8 +25,11 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
+            - name: Build APK
         run: gradle assembleDebug
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
