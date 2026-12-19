@@ -164,8 +164,9 @@ class MainActivity : Activity() {
         content.addView(label("CARI GAMBAR DI GALERI", 18f))
 
         searchBox = EditText(this).apply {
-            hint = "Masukkan nama file gambar..."
-            singleLine = true
+    hint = "Masukkan nama file gambar..."
+    setSingleLine(true)
+        }
         }
         content.addView(searchBox, fullWidth())
 
