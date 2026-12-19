@@ -63,7 +63,7 @@ class MainActivity : Activity() {
         searchBox = EditText(this).apply {
             hint = "Cari nama gambar..."
             textSize = 16f
-            singleLine = true
+            setSingleLine(true)
             setPadding(15, 12, 15, 12)
         }
 
