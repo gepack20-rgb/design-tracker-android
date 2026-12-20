@@ -9,9 +9,14 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import android.text.TextWatcher
+import android.text.Editable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -35,18 +40,24 @@ data class Project(
 class MainActivity : Activity() {
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var status: TextView
     private lateinit var searchInput: EditText
     private lateinit var projectInput: EditText
     private lateinit var projectInfo: TextView
-    private lateinit var imageList: LinearLayout
+    private lateinit var imageList: ListView
     private lateinit var countInfo: TextView
+    private lateinit var imageAdapter: GalleryAdapter
 
     private val images = mutableListOf<GalleryImage>()
     private val projects = mutableListOf<Project>()
 
+    private var filteredImages = emptyList<GalleryImage>()
     private var selectedProject: Project? = null
+
+    private var scanRunning = false
+    private var searchRunnable: Runnable? = null
 
     private val baseUrl: String
         get() = BuildConfig.SUPABASE_URL.trimEnd('/')
@@ -63,6 +74,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildInterface() {
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
@@ -89,6 +101,7 @@ class MainActivity : Activity() {
                 this.text = text
                 setOnClickListener { action() }
             }
+
             content.addView(
                 button,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -132,14 +145,24 @@ class MainActivity : Activity() {
 
         addButton("BERSIHKAN PENCARIAN") {
             searchInput.setText("")
-            showImages("")
+            filterImages("")
         }
 
-        imageList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        imageList = ListView(this).apply {
+            dividerHeight = 1
+            isNestedScrollingEnabled = false
         }
 
-        content.addView(imageList)
+        imageAdapter = GalleryAdapter()
+        imageList.adapter = imageAdapter
+
+        content.addView(
+            imageList,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                600
+            )
+        )
 
         scroll.addView(content)
 
@@ -155,7 +178,7 @@ class MainActivity : Activity() {
         setContentView(root)
 
         searchInput.addTextChangedListener(
-            object : android.text.TextWatcher {
+            object : TextWatcher {
 
                 override fun beforeTextChanged(
                     s: CharSequence?,
@@ -170,17 +193,89 @@ class MainActivity : Activity() {
                     before: Int,
                     count: Int
                 ) {
-                    showImages(s.toString())
+                    scheduleSearch(s.toString())
                 }
 
-                override fun afterTextChanged(
-                    s: android.text.Editable?
-                ) {}
+                override fun afterTextChanged(s: Editable?) {}
             }
         )
     }
 
+    // Adapter mendaur ulang tampilan item.
+    // Tidak membuat ribuan View sekaligus.
+
+    private inner class GalleryAdapter : android.widget.BaseAdapter() {
+
+        override fun getCount(): Int = filteredImages.size
+
+        override fun getItem(position: Int): GalleryImage =
+            filteredImages[position]
+
+        override fun getItemId(position: Int): Long =
+            position.toLong()
+
+        override fun getView(
+            position: Int,
+            convertView: View?,
+            parent: ViewGroup
+        ): View {
+
+            val row: LinearLayout
+            val nameView: TextView
+            val sizeView: TextView
+            val uploadButton: Button
+
+            if (convertView == null) {
+
+                row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(8, 12, 8, 12)
+                }
+
+                nameView = TextView(this@MainActivity).apply {
+                    textSize = 15f
+                }
+
+                sizeView = TextView(this@MainActivity).apply {
+                    textSize = 12f
+                }
+
+                uploadButton = Button(this@MainActivity)
+
+                row.addView(nameView)
+                row.addView(sizeView)
+                row.addView(uploadButton)
+
+                row.tag = arrayOf(nameView, sizeView, uploadButton)
+
+            } else {
+
+                row = convertView as LinearLayout
+
+                val views = row.tag as Array<*>
+
+                nameView = views[0] as TextView
+                sizeView = views[1] as TextView
+                uploadButton = views[2] as Button
+            }
+
+            val item = getItem(position)
+
+            nameView.text = item.name
+            sizeView.text = "Ukuran: ${formatSize(item.size)}"
+
+            uploadButton.text = "ARSIPKAN GAMBAR INI"
+
+            uploadButton.setOnClickListener {
+                uploadImage(item)
+            }
+
+            return row
+        }
+    }
+
     private fun checkConfiguration() {
+
         if (baseUrl.isBlank() || apiKey.isBlank()) {
             status.text =
                 "Konfigurasi Supabase kosong. Periksa GitHub Secrets."
@@ -191,7 +286,9 @@ class MainActivity : Activity() {
     }
 
     private fun checkGalleryPermission() {
+
         val permissions = when {
+
             Build.VERSION.SDK_INT >= 34 -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
                 "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
@@ -223,6 +320,7 @@ class MainActivity : Activity() {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
+
         super.onRequestPermissionsResult(
             requestCode,
             permissions,
@@ -230,6 +328,7 @@ class MainActivity : Activity() {
         )
 
         if (requestCode == 100) {
+
             if (grantResults.any {
                     it == PackageManager.PERMISSION_GRANTED
                 }) {
@@ -240,11 +339,22 @@ class MainActivity : Activity() {
         }
     }
 
+    // Pemindaian MediaStore berjalan di background.
+
     private fun scanGallery() {
-        status.text = "Sedang memindai seluruh galeri..."
+
+        if (scanRunning) {
+            status.text = "Pemindaian sedang berlangsung."
+            return
+        }
+
+        scanRunning = true
+        status.text = "Sedang memindai galeri..."
 
         executor.execute {
+
             try {
+
                 val result = mutableListOf<GalleryImage>()
 
                 val collection =
@@ -269,6 +379,7 @@ class MainActivity : Activity() {
                 )
 
                 cursor?.use {
+
                     val idColumn = it.getColumnIndexOrThrow(
                         MediaStore.Images.Media._ID
                     )
@@ -286,10 +397,14 @@ class MainActivity : Activity() {
                     )
 
                     while (it.moveToNext()) {
+
                         val id = it.getLong(idColumn)
+
                         val name =
                             it.getString(nameColumn) ?: "Tanpa nama"
+
                         val size = it.getLong(sizeColumn)
+
                         val mime =
                             it.getString(mimeColumn) ?: "image/*"
 
@@ -305,18 +420,22 @@ class MainActivity : Activity() {
                 }
 
                 runOnUiThread {
+
                     images.clear()
                     images.addAll(result)
 
-                    countInfo.text =
-                        "Total gambar ditemukan: ${images.size}"
+                    scanRunning = false
 
-                    showImages("")
-                    status.text = "Pemindaian galeri selesai."
+                    filterImages(searchInput.text.toString())
+
+                    status.text =
+                        "Pemindaian selesai. ${images.size} gambar ditemukan."
                 }
 
             } catch (e: Exception) {
+
                 runOnUiThread {
+                    scanRunning = false
                     status.text =
                         "Gagal memindai: ${e.message}"
                 }
@@ -324,56 +443,49 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showImages(keyword: String) {
-        imageList.removeAllViews()
+    // Pencarian diberi jeda 300 ms.
+    // Filter tidak dijalankan setiap ketukan.
 
-        val filtered = images.filter {
-            it.name.contains(keyword, ignoreCase = true)
+    private fun scheduleSearch(keyword: String) {
+
+        searchRunnable?.let {
+            mainHandler.removeCallbacks(it)
         }
 
-        countInfo.text =
-            "Ditemukan ${filtered.size} gambar dari ${images.size} gambar."
+        val task = Runnable {
+            filterImages(keyword)
+        }
 
-        filtered.forEach { item ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(8, 12, 8, 12)
-            }
+        searchRunnable = task
 
-            val name = TextView(this).apply {
-                text = item.name
-                textSize = 15f
-            }
+        mainHandler.postDelayed(task, 300)
+    }
 
-            val size = TextView(this).apply {
-                text = "Ukuran: ${formatSize(item.size)}"
-                textSize = 12f
-            }
+    private fun filterImages(keyword: String) {
 
-            val upload = Button(this).apply {
-                text = "ARSIPKAN GAMBAR INI"
-                setOnClickListener {
-                    uploadImage(item)
+        executor.execute {
+
+            val result = if (keyword.isBlank()) {
+                images.toList()
+            } else {
+                images.filter {
+                    it.name.contains(keyword, ignoreCase = true)
                 }
             }
 
-            row.addView(name)
-            row.addView(size)
-            row.addView(upload)
+            runOnUiThread {
 
-            imageList.addView(row)
-        }
+                filteredImages = result
+                imageAdapter.notifyDataSetChanged()
 
-        if (filtered.isEmpty()) {
-            val empty = TextView(this).apply {
-                text = "Gambar tidak ditemukan."
-                textSize = 15f
+                countInfo.text =
+                    "Ditemukan ${result.size} gambar dari ${images.size} gambar."
             }
-            imageList.addView(empty)
         }
     }
 
     private fun formatSize(size: Long): String {
+
         val kb = size / 1024.0
 
         return if (kb >= 1024) {
@@ -384,12 +496,15 @@ class MainActivity : Activity() {
     }
 
     private fun loadProjects() {
+
         if (!checkSupabase()) return
 
         status.text = "Memuat daftar proyek..."
 
         executor.execute {
+
             try {
+
                 val response = request(
                     "GET",
                     "/rest/v1/projects?select=id,name"
@@ -399,6 +514,7 @@ class MainActivity : Activity() {
                 val result = mutableListOf<Project>()
 
                 for (i in 0 until array.length()) {
+
                     val obj = array.getJSONObject(i)
 
                     result.add(
@@ -410,6 +526,7 @@ class MainActivity : Activity() {
                 }
 
                 runOnUiThread {
+
                     projects.clear()
                     projects.addAll(result)
 
@@ -432,6 +549,7 @@ class MainActivity : Activity() {
                 }
 
             } catch (e: Exception) {
+
                 runOnUiThread {
                     status.text =
                         "Gagal memuat proyek: ${e.message}"
@@ -441,13 +559,15 @@ class MainActivity : Activity() {
     }
 
     private fun showProjectChooser() {
+
         val names = projects.map { it.name }.toTypedArray()
 
         AlertDialog.Builder(this)
             .setTitle("Pilih proyek")
             .setItems(
                 names,
-                { dialog, which ->
+                { _, which ->
+
                     selectedProject = projects[which]
 
                     projectInfo.text =
@@ -459,6 +579,7 @@ class MainActivity : Activity() {
     }
 
     private fun createProject() {
+
         if (!checkSupabase()) return
 
         val name = projectInput.text.toString().trim()
@@ -471,7 +592,9 @@ class MainActivity : Activity() {
         status.text = "Membuat proyek..."
 
         executor.execute {
+
             try {
+
                 val body = JSONObject().put("name", name)
 
                 val response = request(
@@ -498,14 +621,21 @@ class MainActivity : Activity() {
                 )
 
                 runOnUiThread {
+
                     selectedProject = project
-                    projectInfo.text = "Proyek: ${project.name}"
+
+                    projectInfo.text =
+                        "Proyek: ${project.name}"
+
                     projectInput.setText("")
+
                     status.text = "Proyek berhasil dibuat."
+
                     loadProjects()
                 }
 
             } catch (e: Exception) {
+
                 runOnUiThread {
                     status.text =
                         "Gagal membuat proyek: ${e.message}"
@@ -515,6 +645,7 @@ class MainActivity : Activity() {
     }
 
     private fun uploadImage(item: GalleryImage) {
+
         if (!checkSupabase()) return
 
         val project = selectedProject
@@ -528,7 +659,9 @@ class MainActivity : Activity() {
         status.text = "Mengunggah ${item.name}..."
 
         executor.execute {
+
             try {
+
                 val extension = item.name.substringAfterLast(
                     ".",
                     "jpg"
@@ -548,16 +681,14 @@ class MainActivity : Activity() {
                 )
 
                 try {
+
                     connection.requestMethod = "POST"
                     connection.connectTimeout = 30000
                     connection.readTimeout = 60000
                     connection.doOutput = true
                     connection.setChunkedStreamingMode(65536)
 
-                    connection.setRequestProperty(
-                        "apikey",
-                        apiKey
-                    )
+                    connection.setRequestProperty("apikey", apiKey)
 
                     connection.setRequestProperty(
                         "Authorization",
@@ -575,6 +706,7 @@ class MainActivity : Activity() {
                     )
 
                     contentResolver.openInputStream(item.uri).use { input ->
+
                         if (input == null) {
                             throw IOException(
                                 "Gambar tidak dapat dibaca."
@@ -589,6 +721,7 @@ class MainActivity : Activity() {
                     val code = connection.responseCode
 
                     if (code !in 200..299) {
+
                         val error = connection.errorStream
                             ?.bufferedReader()
                             ?.use { it.readText() }
@@ -621,6 +754,7 @@ class MainActivity : Activity() {
                 }
 
             } catch (e: Exception) {
+
                 runOnUiThread {
                     status.text =
                         "Gagal mengarsipkan: ${e.message}"
@@ -630,9 +764,12 @@ class MainActivity : Activity() {
     }
 
     private fun checkSupabase(): Boolean {
+
         if (baseUrl.isBlank() || apiKey.isBlank()) {
+
             status.text =
                 "SUPABASE_URL atau SUPABASE_ANON_KEY kosong."
+
             return false
         }
 
@@ -653,6 +790,7 @@ class MainActivity : Activity() {
         )
 
         try {
+
             connection.requestMethod = method
             connection.connectTimeout = 30000
             connection.readTimeout = 60000
@@ -670,6 +808,7 @@ class MainActivity : Activity() {
             )
 
             if (body != null) {
+
                 connection.doOutput = true
 
                 connection.setRequestProperty(
@@ -692,9 +831,12 @@ class MainActivity : Activity() {
             val code = connection.responseCode
 
             val response = if (code in 200..299) {
+
                 connection.inputStream.bufferedReader()
                     .use { it.readText() }
+
             } else {
+
                 connection.errorStream?.bufferedReader()
                     ?.use { it.readText() }
                     ?: "Tidak ada detail error"
@@ -712,7 +854,13 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+
+        searchRunnable?.let {
+            mainHandler.removeCallbacks(it)
+        }
+
         executor.shutdown()
+
         super.onDestroy()
     }
 }
