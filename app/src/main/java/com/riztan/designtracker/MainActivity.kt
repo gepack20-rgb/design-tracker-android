@@ -3,6 +3,7 @@ package com.riztan.designtracker
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
@@ -83,10 +84,7 @@ class MainActivity : Activity() {
             return view
         }
 
-        fun addButton(
-            text: String,
-            action: () -> Unit
-        ) {
+        fun addButton(text: String, action: () -> Unit) {
             val button = Button(this).apply {
                 this.text = text
                 setOnClickListener { action() }
@@ -106,7 +104,7 @@ class MainActivity : Activity() {
 
         projectInput = EditText(this).apply {
             hint = "Nama proyek"
-            singleLine = true
+            setSingleLine(true)
         }
         content.addView(projectInput)
 
@@ -122,7 +120,7 @@ class MainActivity : Activity() {
 
         searchInput = EditText(this).apply {
             hint = "Cari berdasarkan nama file gambar"
-            singleLine = true
+            setSingleLine(true)
         }
         content.addView(searchInput)
 
@@ -140,9 +138,11 @@ class MainActivity : Activity() {
         imageList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
+
         content.addView(imageList)
 
         scroll.addView(content)
+
         root.addView(
             scroll,
             LinearLayout.LayoutParams(
@@ -156,6 +156,7 @@ class MainActivity : Activity() {
 
         searchInput.addTextChangedListener(
             object : android.text.TextWatcher {
+
                 override fun beforeTextChanged(
                     s: CharSequence?,
                     start: Int,
@@ -271,21 +272,26 @@ class MainActivity : Activity() {
                     val idColumn = it.getColumnIndexOrThrow(
                         MediaStore.Images.Media._ID
                     )
+
                     val nameColumn = it.getColumnIndexOrThrow(
                         MediaStore.Images.Media.DISPLAY_NAME
                     )
+
                     val sizeColumn = it.getColumnIndexOrThrow(
                         MediaStore.Images.Media.SIZE
                     )
+
                     val mimeColumn = it.getColumnIndexOrThrow(
                         MediaStore.Images.Media.MIME_TYPE
                     )
 
                     while (it.moveToNext()) {
                         val id = it.getLong(idColumn)
-                        val name = it.getString(nameColumn) ?: "Tanpa nama"
+                        val name =
+                            it.getString(nameColumn) ?: "Tanpa nama"
                         val size = it.getLong(sizeColumn)
-                        val mime = it.getString(mimeColumn) ?: "image/*"
+                        val mime =
+                            it.getString(mimeColumn) ?: "image/*"
 
                         val uri = Uri.withAppendedPath(
                             collection,
@@ -439,12 +445,15 @@ class MainActivity : Activity() {
 
         AlertDialog.Builder(this)
             .setTitle("Pilih proyek")
-            .setItems(names) { _, which ->
-                selectedProject = projects[which]
+            .setItems(
+                names,
+                { dialog, which ->
+                    selectedProject = projects[which]
 
-                projectInfo.text =
-                    "Proyek: ${selectedProject!!.name}"
-            }
+                    projectInfo.text =
+                        "Proyek: ${selectedProject!!.name}"
+                }
+            )
             .setNegativeButton("BATAL", null)
             .show()
     }
@@ -476,7 +485,9 @@ class MainActivity : Activity() {
                 val array = JSONArray(response)
 
                 if (array.length() == 0) {
-                    throw IOException("Data proyek tidak dikembalikan.")
+                    throw IOException(
+                        "Data proyek tidak dikembalikan."
+                    )
                 }
 
                 val obj = array.getJSONObject(0)
@@ -509,7 +520,8 @@ class MainActivity : Activity() {
         val project = selectedProject
 
         if (project == null) {
-            status.text = "Pilih atau buat proyek terlebih dahulu."
+            status.text =
+                "Pilih atau buat proyek terlebih dahulu."
             return
         }
 
@@ -522,8 +534,8 @@ class MainActivity : Activity() {
                     "jpg"
                 ).replace(Regex("[^a-zA-Z0-9]"), "")
 
-                val safeName = UUID.randomUUID().toString() +
-                    "." + extension
+                val safeName =
+                    UUID.randomUUID().toString() + "." + extension
 
                 val storagePath =
                     "${project.id}/$safeName"
@@ -646,6 +658,7 @@ class MainActivity : Activity() {
             connection.readTimeout = 60000
 
             connection.setRequestProperty("apikey", apiKey)
+
             connection.setRequestProperty(
                 "Authorization",
                 "Bearer $apiKey"
@@ -683,13 +696,12 @@ class MainActivity : Activity() {
                     .use { it.readText() }
             } else {
                 connection.errorStream?.bufferedReader()
-                    ?.use { it.readText() } ?: "Tidak ada detail error"
+                    ?.use { it.readText() }
+                    ?: "Tidak ada detail error"
             }
 
             if (code !in 200..299) {
-                throw IOException(
-                    "HTTP $code: $response"
-                )
+                throw IOException("HTTP $code: $response")
             }
 
             return response
